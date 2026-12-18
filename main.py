@@ -228,8 +228,8 @@ class SARTApp(BaseApp):
 
         self.update_progress(valor_barra)
 
-    def _resumo_execucao(self, sucesso, tipo_doc):
-        """Monta a mensagem final (rótulo, título, mensagem, tipo); None se o lote não chegou ao fim"""
+    def _resumo_execucao(self, df, sucesso, tipo_doc):
+        """Monta a mensagem final (rótulo, título, mensagem, tipo) conforme o que ficou para trás; None se o usuário cancelou"""
         if self._falhas_gravacao:
             docs = ", ".join(f"{num} (ID {id_})" for id_, num in self._falhas_gravacao)
             return ("Interrompido: falha ao gravar no banco", "Erro",
@@ -238,11 +238,25 @@ class SARTApp(BaseApp):
                     "Grave o número no banco antes de contabilizar de novo: o lançamento segue pendente e seria duplicado.",
                     "error")
 
-        if not sucesso:
+        if not sucesso and self.stop_event:
             return None
 
-        logger.info(">>> Processo concluído com Sucesso! <<<")
-        return "Processado... (100%)", "Sucesso", f"{tipo_doc} contabilizadas com sucesso!", "info"
+        # o gerar_documento marca no próprio df o que ficou para trás
+        pendentes = (df["num_documento"].isna() | df["num_documento"].isin(["FALHA", "SEM SALDO"])).sum()
+        a_revisar = (df["num_documento"] == "Erro").sum()
+
+        if sucesso and not pendentes and not a_revisar:
+            logger.info(">>> Processo concluído com Sucesso! <<<")
+            return "Processado... (100%)", "Sucesso", f"{tipo_doc} contabilizadas com sucesso!", "info"
+
+        situacao = "concluído com pendências" if sucesso else "interrompido antes do fim"
+        logger.warning(f">>> Processo {situacao}: {pendentes} pendente(s), {a_revisar} a revisar no SIAFE <<<")
+        mensagem = f"{tipo_doc}: processo {situacao}."
+        if pendentes:
+            mensagem += f"\n{pendentes} lançamento(s) não contabilizado(s), que ficam para a próxima execução."
+        if a_revisar:
+            mensagem += f"\n{a_revisar} lançamento(s) enviado(s) sem número de documento: revisar no SIAFE."
+        return "Processado... (100%)" if sucesso else "Interrompido", "Aviso", mensagem, "warning"
 
     def execucao(self):
         """Lógica de processamento em background"""
@@ -330,7 +344,7 @@ class SARTApp(BaseApp):
                 callback_sucesso=self.atualizar_banco
             )
 
-            resumo = self._resumo_execucao(sucesso, tipo_doc)
+            resumo = self._resumo_execucao(df, sucesso, tipo_doc)
             if resumo:
                 self.finalize_progress(*resumo)
 
@@ -344,7 +358,7 @@ class SARTApp(BaseApp):
             if self.stop_event:
                 return
             logger.error("Ocorreu um erro inesperado.", exc_info=True)
-            self.messagebox_error("Erro", f"Ocorreu um erro inesperado.", exc_info=True)
+            self.messagebox_error("Erro", "Ocorreu um erro inesperado.")
 
         finally:
             self.after(0, self.mostrar_pendentes_popup("Programa SART", tipo_ids))
